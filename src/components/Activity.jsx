@@ -4,14 +4,11 @@ import Heatmap from './Heatmap.jsx';
 import { PROFILE } from '../data/profile.js';
 import monkeytypeData from '../assets/monkeytype-activity.json';
 
-/* Three activity sources, three very different APIs, one presentation.
+/* Two activity sources, two different APIs, one presentation.
  *
  *   GitHub     — community mirror of the contribution graph (no official API).
  *                Year-scoped, so a year change means another request; results
  *                are cached so switching back is instant.
- *   LeetCode   — community API; submissionCalendar arrives as a JSON *string*
- *                of unix-second keys, so it needs parsing and date expansion.
- *                Covers several years at once, so years filter client-side.
  *   Monkeytype — a static file in this repo, refreshed every 2h by the GitHub
  *                Action in .github/workflows/update-monkeytype.yml.
  *
@@ -20,47 +17,10 @@ import monkeytypeData from '../assets/monkeytype-activity.json';
  * lead to an empty grid. Each tab also fails independently. */
 
 const GH = (u, y) => `https://github-contributions-api.jogruber.de/v4/${u}?y=${y}`;
-const LC = (u) => `https://alfa-leetcode-api.onrender.com/${u}/calendar`;
-const LC_SOLVED = (u) => `https://alfa-leetcode-api.onrender.com/${u}/solved`;
 
 const dayKey = (d) => d.toISOString().slice(0, 10);
 const yearOf = (iso) => Number(String(iso).slice(0, 4));
 const total = (days) => days.reduce((s, d) => s + (d.count || 0), 0);
-
-/* Expand a sparse {unixSeconds: count} map into a continuous day list. */
-function expandCalendar(map, days = 371) {
-  const byDate = {};
-  Object.entries(map || {}).forEach(([ts, count]) => {
-    const d = new Date(Number(ts) * 1000);
-    if (!Number.isNaN(d.getTime())) byDate[dayKey(d)] = (byDate[dayKey(d)] || 0) + Number(count);
-  });
-  const out = [];
-  const today = new Date();
-  for (let i = days - 1; i >= 0; i -= 1) {
-    const d = new Date(today);
-    d.setDate(today.getDate() - i);
-    const k = dayKey(d);
-    out.push({ date: k, count: byDate[k] || 0 });
-  }
-  return out;
-}
-
-/* Build a full calendar year of days from a sparse map. */
-function yearDays(map, year) {
-  const byDate = {};
-  Object.entries(map || {}).forEach(([ts, count]) => {
-    const d = new Date(Number(ts) * 1000);
-    if (!Number.isNaN(d.getTime())) byDate[dayKey(d)] = (byDate[dayKey(d)] || 0) + Number(count);
-  });
-  const out = [];
-  const cur = new Date(Date.UTC(year, 0, 1));
-  while (cur.getUTCFullYear() === year) {
-    const k = dayKey(cur);
-    out.push({ date: k, count: byDate[k] || 0 });
-    cur.setUTCDate(cur.getUTCDate() + 1);
-  }
-  return out;
-}
 
 /* Parse Monkeytype's sparse array into a date-keyed count map. */
 function getMonkeytypeMap(data) {
@@ -197,39 +157,6 @@ export default function Activity() {
     };
   }, []);
 
-  /* ---------- LeetCode ---------- */
-  const [lc, setLc] = useState({ status: 'loading', map: {}, solved: null, meta: {} });
-  const [lcRange, setLcRange] = useState('last');
-
-  useEffect(() => {
-    let alive = true;
-    (async () => {
-      try {
-        const [calRes, solvedRes] = await Promise.all([
-          fetch(LC(PROFILE.leetcode)),
-          fetch(LC_SOLVED(PROFILE.leetcode)),
-        ]);
-        if (!calRes.ok) throw new Error();
-        const cal = await calRes.json();
-        const raw = cal?.submissionCalendar;
-        const map = typeof raw === 'string' ? JSON.parse(raw) : raw || {};
-        const solved = solvedRes.ok ? await solvedRes.json() : null;
-        if (!alive) return;
-        setLc({
-          status: 'ok',
-          map,
-          solved,
-          meta: { streak: cal?.streak, activeDays: cal?.totalActiveDays, years: cal?.activeYears || [] },
-        });
-      } catch {
-        if (alive) setLc((s) => ({ ...s, status: 'error' }));
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, []);
-
   /* ---------- Monkeytype ---------- */
   const mtMap = useMemo(() => getMonkeytypeMap(monkeytypeData), []);
   const mtAll = useMemo(() => expandMonkeytype(monkeytypeData), []);
@@ -241,14 +168,6 @@ export default function Activity() {
     ...ghYears.map((y) => ({ id: String(y), label: String(y) })),
   ];
 
-  const lcYears = (lc.meta.years || [])
-    .filter((y) => total(yearDays(lc.map, y)) > 0)
-    .sort((a, b) => b - a);
-  const lcOptions = [
-    { id: 'last', label: 'Last 12 months' },
-    ...lcYears.map((y) => ({ id: String(y), label: String(y) })),
-  ];
-
   const mtYears = [...new Set(mtAll.filter((d) => d.count > 0).map((d) => yearOf(d.date)))].sort(
     (a, b) => b - a
   );
@@ -258,7 +177,6 @@ export default function Activity() {
   ];
 
   const ghDays = ghCache[ghRange] || [];
-  const lcDays = lcRange === 'last' ? expandCalendar(lc.map) : yearDays(lc.map, Number(lcRange));
   const mtDays =
     mtRange === 'last' ? mtAll.slice(-371) : yearDaysByDate(mtMap, Number(mtRange));
 
@@ -266,7 +184,6 @@ export default function Activity() {
 
   const TABS = [
     { id: 'github', label: 'GitHub' },
-    { id: 'leetcode', label: 'LeetCode' },
     { id: 'monkeytype', label: 'Monkeytype' },
   ];
 
@@ -319,49 +236,6 @@ export default function Activity() {
                       </div>
                     </div>
                     <Heatmap days={ghDays} ramp="green" unit="contributions" />
-                  </>
-                </Panel>
-              </motion.div>
-            )}
-
-            {tab === 'leetcode' && (
-              <motion.div
-                key="leetcode"
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.32, ease: [0.16, 1, 0.3, 1] }}
-              >
-                <Panel status={lc.status} profileUrl={PROFILE.leetcodeUrl}>
-                  <>
-                    <div className="act-head">
-                      <div className="act-stats">
-                        <span className="act-figure">{lc.solved?.solvedProblem ?? '—'}</span>
-                        <span className="act-label">problems solved · all time</span>
-                      </div>
-                      <div className="act-right">
-                        <RangePicker options={lcOptions} value={lcRange} onChange={setLcRange} />
-                        <a className="act-link" href={PROFILE.leetcodeUrl} target="_blank" rel="noreferrer">
-                          @{PROFILE.leetcode} ↗
-                        </a>
-                      </div>
-                    </div>
-
-                    {lc.solved && (
-                      <div className="act-split">
-                        <span className="act-chip act-easy">Easy {lc.solved.easySolved}</span>
-                        <span className="act-chip act-med">Medium {lc.solved.mediumSolved}</span>
-                        <span className="act-chip act-hard">Hard {lc.solved.hardSolved}</span>
-                        <span className="act-chip">
-                          {total(lcDays)} submissions {rangeLabel(lcRange)}
-                        </span>
-                        {lc.meta.activeDays != null && (
-                          <span className="act-chip">{lc.meta.activeDays} active days</span>
-                        )}
-                      </div>
-                    )}
-
-                    <Heatmap days={lcDays} ramp="amber" unit="submissions" />
                   </>
                 </Panel>
               </motion.div>
